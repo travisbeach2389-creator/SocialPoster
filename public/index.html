@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Socialposter</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header>
+    <h1>Socialposter</h1>
+  </header>
+
+  <p id="loading">Loading your accounts…</p>
+  <p id="problem" class="error" role="alert" hidden></p>
+
+  <main id="app" hidden>
+    <form id="form" novalidate>
+      <h2>New post</h2>
+      <label id="brand-row">Post from <select id="brand"></select></label>
+
+      <fieldset>
+        <legend>Post to</legend>
+        <div id="networks" class="choices"></div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Format</legend>
+        <div class="choices">
+          <label><input type="radio" name="format" value="post" checked> Post</label>
+          <label><input type="radio" name="format" value="reel"> Reel</label>
+          <label><input type="radio" name="format" value="story"> Story</label>
+        </div>
+      </fieldset>
+
+      <label for="text">Caption</label>
+      <textarea id="text" rows="6"></textarea>
+      <p class="hint"><span id="count">0</span> characters</p>
+
+      <label for="media">Image or video links</label>
+      <textarea id="media" rows="3" placeholder="https://" aria-describedby="media-hint"></textarea>
+      <p id="media-hint" class="hint">One link per line. Each must open without signing in.</p>
+
+      <label class="check"><input id="ai" type="checkbox"> Made with AI (adds the label on Instagram and TikTok videos)</label>
+
+      <label for="when">Date and time</label>
+      <input id="when" type="datetime-local" aria-describedby="zone">
+      <p id="zone" class="hint"></p>
+
+      <p id="direct-note" class="hint" hidden>This app must be running at that time. TikTok videos go to your TikTok inbox, where you add the caption and post them.</p>
+
+      <p id="message" role="status"></p>
+      <button id="submit">Schedule post</button>
+    </form>
+
+    <section>
+      <h2>Coming up</h2>
+      <ul id="upcoming"></ul>
+      <p id="metricool-note" class="hint">To edit or cancel a post, <a href="https://app.metricool.com" target="_blank" rel="noopener">open Metricool</a>.</p>
+    </section>
+  </main>
+
+  <section id="connections" hidden>
+    <h2>Connections</h2>
+    <ul id="services"></ul>
+  </section>
+</body>
+</html>
