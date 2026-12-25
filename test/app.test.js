@@ -5,8 +5,11 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
+import { Direct } from '../src/direct.js';
+import { Meta } from '../src/meta.js';
 import { Metricool } from '../src/metricool.js';
 import { createApp } from '../src/server.js';
+import { TikTok } from '../src/tiktok.js';
 import { startFakeMetricool } from './fake-metricool.js';
 
 let fake, app, dir, base;
@@ -23,7 +26,10 @@ before(async () => {
   const port = await freePort();
   base = `http://localhost:${port}`;
   const metricool = new Metricool({ url: fake.url, authFile: join(dir, 'auth.json'), redirectUrl: `${base}/oauth/callback` });
-  app = createApp({ metricool, port });
+  const meta = new Meta({ authFile: join(dir, 'meta.json') });
+  const tiktok = new TikTok({ authFile: join(dir, 'tiktok.json') });
+  const direct = new Direct({ meta, tiktok, queueFile: join(dir, 'queue.json'), timezone: 'UTC' });
+  app = createApp({ metricool, meta, tiktok, direct, port });
   await new Promise((resolve) => app.listen(port, '127.0.0.1', resolve));
 });
 after(async () => {
@@ -49,17 +55,21 @@ const draft = {
 };
 
 test('sign in, schedule, list, then recover from an expired sign-in', async () => {
-  assert.equal((await get('/api/brands')).status, 401);
+  const fresh = await get('/api/state');
+  assert.deepEqual(fresh.body.brands, []);
+  assert.deepEqual(fresh.body.services.map((s) => [s.id, s.configured, s.connected]), [
+    ['metricool', true, false], ['meta', false, false], ['tiktok', false, false],
+  ]);
 
   const forged = await fetch(`${base}/oauth/callback?code=x&state=y`, { redirect: 'manual' });
-  assert.equal(forged.headers.get('location'), '/?signin=failed');
+  assert.match(forged.headers.get('location'), /problem=.*expired/);
 
-  const home = await fetch(`${base}/connect`);
+  const home = await fetch(`${base}/connect/metricool`);
   assert.equal(home.url, `${base}/`);
   assert.equal((await stat(join(dir, 'auth.json'))).mode & 0o777, 0o600);
 
-  const brands = await get('/api/brands');
-  assert.deepEqual(brands.body, [{
+  const state = await get('/api/state');
+  assert.deepEqual(state.body.brands, [{
     id: '42', name: 'Test Brand', timezone: 'America/New_York',
     accounts: { instagram: 'test_ig', facebook: '1', tiktok: 'test_tt' },
   }]);
@@ -81,18 +91,19 @@ test('sign in, schedule, list, then recover from an expired sign-in', async () =
   assert.equal(fake.scheduled.length, 1);
 
   fake.revokeAll();
-  assert.equal((await get('/api/brands')).status, 401);
-  await fetch(`${base}/connect`);
-  assert.equal((await get('/api/brands')).status, 200);
+  assert.equal((await get('/api/posts?brand=42')).status, 401);
+  assert.deepEqual((await get('/api/state')).body.brands, []);
+  await fetch(`${base}/connect/metricool`);
+  assert.equal((await get('/api/state')).body.brands.length, 1);
 
-  assert.equal((await post('/api/disconnect', {})).status, 200);
-  assert.equal((await get('/api/brands')).status, 401);
+  assert.equal((await post('/api/disconnect', { service: 'metricool' })).status, 200);
+  assert.deepEqual((await get('/api/state')).body.brands, []);
 });
 
 test('other websites cannot use the app', async () => {
   assert.equal((await post('/api/posts', draft, 'https://evil.example')).status, 403);
   const status = await new Promise((resolve, reject) => {
-    request(`${base}/api/brands`, { headers: { host: 'evil.example' } }, (res) => { res.resume(); resolve(res.statusCode); })
+    request(`${base}/api/state`, { headers: { host: 'evil.example' } }, (res) => { res.resume(); resolve(res.statusCode); })
       .on('error', reject).end();
   });
   assert.equal(status, 403);

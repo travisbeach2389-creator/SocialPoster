@@ -1,24 +1,18 @@
 // Talks to Metricool's MCP server, which works on every Metricool plan, Free included.
 // (Metricool's REST API needs the Advanced plan.)
-import { randomUUID, timingSafeEqual } from 'node:crypto';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
 import { auth, UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { NETWORKS } from './posts.js';
+import { NotConnectedError, ServiceError } from './errors.js';
+import { NETWORKS, toMetricool } from './posts.js';
+import { PrivateFile } from './private-file.js';
 
-export class NotConnectedError extends Error {}
-export class MetricoolError extends Error {}
-
-/** Keeps the Metricool sign-in in one private file, and collects the sign-in link when one is needed. */
+/** Keeps the Metricool sign-in in a private file, and collects the sign-in link when one is needed. */
 class SignIn {
-  #saved;
-  #writes = Promise.resolve();
   pendingUrl;
 
-  constructor(file, redirectUrl) {
-    this.file = file;
+  constructor(path, redirectUrl) {
+    this.file = new PrivateFile(path);
     this.redirectUrl = redirectUrl;
   }
 
@@ -32,60 +26,25 @@ class SignIn {
     };
   }
 
-  async #load() {
-    if (!this.#saved) {
-      try {
-        this.#saved = JSON.parse(await readFile(this.file, 'utf8'));
-      } catch (error) {
-        if (error.code !== 'ENOENT') throw error;
-        this.#saved = {};
-      }
-    }
-    return this.#saved;
-  }
-
-  async #save(changes) {
-    Object.assign(await this.#load(), changes);
-    const write = async () => {
-      await mkdir(dirname(this.file), { recursive: true });
-      await writeFile(`${this.file}.tmp`, JSON.stringify(this.#saved), { mode: 0o600 });
-      await rename(`${this.file}.tmp`, this.file);
-    };
-    this.#writes = this.#writes.then(write, write);
-    return this.#writes;
-  }
-
-  async state() {
-    const state = randomUUID();
-    await this.#save({ state });
-    return state;
-  }
-
-  async checkState(received) {
-    const { state } = await this.#load();
-    await this.#save({ state: undefined });
-    const a = Buffer.from(String(state ?? ''));
-    const b = Buffer.from(String(received ?? ''));
-    return a.length > 0 && a.length === b.length && timingSafeEqual(a, b);
-  }
+  state() { return this.file.newState(); }
 
   async clientInformation() {
-    const { client, clientRedirect } = await this.#load();
+    const { client, clientRedirect } = await this.file.read();
     // A registration only covers the address it was made with, so a new port needs a new one.
     return clientRedirect === this.redirectUrl ? client : undefined;
   }
-  saveClientInformation(client) { return this.#save({ client, clientRedirect: this.redirectUrl }); }
-  async tokens() { return (await this.#load()).tokens; }
-  saveTokens(tokens) { return this.#save({ tokens }); }
+  saveClientInformation(client) { return this.file.save({ client, clientRedirect: this.redirectUrl }); }
+  async tokens() { return (await this.file.read()).tokens; }
+  saveTokens(tokens) { return this.file.save({ tokens }); }
   redirectToAuthorization(url) { this.pendingUrl = url.href; }
-  saveCodeVerifier(verifier) { return this.#save({ verifier }); }
-  async codeVerifier() { return (await this.#load()).verifier; }
+  saveCodeVerifier(verifier) { return this.file.save({ verifier }); }
+  async codeVerifier() { return (await this.file.read()).verifier; }
 
   async invalidateCredentials(scope) {
     const clear = {
       all: ['client', 'tokens', 'verifier'], client: ['client'], tokens: ['tokens'], verifier: ['verifier'],
     }[scope] ?? [];
-    await this.#save(Object.fromEntries(clear.map((key) => [key, undefined])));
+    await this.file.save(Object.fromEntries(clear.map((key) => [key, undefined])));
   }
 }
 
@@ -103,8 +62,8 @@ export class Metricool {
   }
 
   async finishSignIn({ code, state }) {
-    if (!(await this.signIn.checkState(state))) {
-      throw new MetricoolError('This sign-in link has expired. Connect Metricool again.');
+    if (!(await this.signIn.file.takeState(state))) {
+      throw new ServiceError('This sign-in link has expired. Connect Metricool again.');
     }
     await auth(this.signIn, { serverUrl: this.url, authorizationCode: code });
   }
@@ -118,15 +77,15 @@ export class Metricool {
       await client.connect(new StreamableHTTPClientTransport(this.url, { authProvider: this.signIn }));
       const result = await client.callTool({ name, arguments: args });
       const text = (result.content ?? []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
-      if (result.isError) throw new MetricoolError(text || 'Metricool refused the request.');
+      if (result.isError) throw new ServiceError(text || 'Metricool refused the request.');
       let body;
       try {
         body = JSON.parse(text);
       } catch {
         // Metricool reports some failures as a plain sentence.
-        throw new MetricoolError(text || 'Metricool sent an empty answer.');
+        throw new ServiceError(text || 'Metricool sent an empty answer.');
       }
-      if (body?.error) throw new MetricoolError(typeof body.error === 'string' ? body.error : JSON.stringify(body.error));
+      if (body?.error) throw new ServiceError(typeof body.error === 'string' ? body.error : JSON.stringify(body.error));
       return body;
     } catch (error) {
       if (error instanceof UnauthorizedError) throw new NotConnectedError('Your Metricool sign-in has expired. Connect again.');
@@ -138,7 +97,7 @@ export class Metricool {
 
   async brands() {
     const { data } = await this.#call('getBrandSettings');
-    if (!Array.isArray(data)) throw new MetricoolError('Metricool did not return your brands.');
+    if (!Array.isArray(data)) throw new ServiceError('Metricool did not return your brands.');
     return data.map((brand) => ({
       id: String(brand.id),
       name: brand.label,
@@ -149,20 +108,21 @@ export class Metricool {
     }));
   }
 
-  schedule(brandId, { date, info }) {
+  schedule(brandId, post) {
+    const { date, info } = toMetricool(post);
     return this.#call('createScheduledPost', { blogId: brandId, date, info: JSON.stringify(info) });
   }
 
   async upcoming(brandId, { from, to, timezone }) {
     const { data } = await this.#call('getScheduledPosts', { brandId, fromDate: from, toDate: to, timezone });
-    if (!Array.isArray(data)) throw new MetricoolError('Metricool did not return your scheduled posts.');
+    if (!Array.isArray(data)) throw new ServiceError('Metricool did not return your scheduled posts.');
     return data
       // Metricool's answer also holds posts from the period that have already gone out.
       .filter((post) => !(post.providers?.length && post.providers.every((p) => p.status === 'PUBLISHED')))
       .map((post) => ({
         when: post.publicationDate?.dateTime ?? '',
         text: post.text ?? '',
-        networks: (post.providers ?? []).map((p) => p.network),
+        networks: (post.providers ?? []).map((p) => ({ network: p.network })),
         draft: Boolean(post.draft),
       }))
       .sort((a, b) => a.when.localeCompare(b.when));

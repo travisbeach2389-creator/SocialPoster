@@ -5,7 +5,7 @@
   "description": "Write a post, pick a time, and send it to Instagram, Facebook and TikTok through Metricool.",
   "type": "module",
   "engines": {
-    "node": ">=20"
+    "node": ">=20.12"
   },
   "scripts": {
     "start": "node src/server.js",

@@ -1,5 +1,9 @@
 const $ = (id) => document.getElementById(id);
 const NAMES = { instagram: 'Instagram', facebook: 'Facebook', tiktok: 'TikTok' };
+const STATUS = {
+  waiting: 'scheduled', sending: 'going out now', posted: 'posted', inbox: 'sent to your TikTok inbox', failed: 'failed', missed: 'missed',
+};
+const REFRESH_MS = 20_000;
 let brands = [];
 
 async function api(path, body) {
@@ -7,23 +11,24 @@ async function api(path, body) {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
   });
   const result = await response.json();
-  if (!response.ok) throw Object.assign(new Error(result.error), { status: response.status });
+  if (!response.ok) throw new Error(result.error);
   return result;
+}
+
+function element(tag, properties = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), properties);
+  node.append(...children);
+  return node;
 }
 
 const currentBrand = () => brands.find((b) => b.id === $('brand').value);
 
-// Times are already in the brand's timezone, so they are shown as written, never converted.
+// Times are already in the account's timezone, so they are shown as written, never converted.
 const showTime = (local) =>
   new Date(`${local.slice(0, 16)}Z`).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' });
 
-function showConnect() {
-  $('app').hidden = $('disconnect').hidden = true;
-  $('connect').hidden = false;
-}
-
 function problem(text) {
-  $('problem').textContent = text;
+  $('problem').textContent = text ?? '';
   $('problem').hidden = !text;
 }
 
@@ -32,48 +37,99 @@ function message(text, kind = '') {
   $('message').className = kind;
 }
 
+/** A button that sends one request, then reloads what is on screen. */
+function actionButton(label, path, body, after) {
+  const button = element('button', { type: 'button', className: 'quiet', textContent: label });
+  button.addEventListener('click', async () => {
+    button.disabled = true;
+    try {
+      await api(path, body);
+      problem();
+    } catch (error) {
+      problem(error.message);
+    }
+    await after();
+  });
+  return button;
+}
+
 function showBrand() {
-  const { accounts, timezone } = currentBrand();
+  const { accounts, timezone, direct } = currentBrand();
   $('networks').replaceChildren(...Object.keys(NAMES).map((network) => {
-    const label = document.createElement('label');
-    const box = Object.assign(document.createElement('input'), {
-      type: 'checkbox', name: 'network', value: network,
-      checked: network in accounts, disabled: !(network in accounts),
+    const connected = network in accounts;
+    const box = element('input', {
+      type: 'checkbox', name: 'network', value: network, checked: connected, disabled: !connected,
     });
-    label.append(box, ` ${NAMES[network]}${network in accounts ? '' : ' (not connected in Metricool)'}`);
-    return label;
+    return element('label', {}, box, ` ${NAMES[network]}${connected ? '' : ' (not connected)'}`);
   }));
   $('zone').textContent = `Time zone: ${timezone.replaceAll('_', ' ')}`;
+  $('direct-note').hidden = !direct;
+  $('metricool-note').hidden = Boolean(direct);
   return loadUpcoming();
 }
 
-async function loadUpcoming() {
+function upcomingItem(post) {
+  const networks = post.networks.map(({ network, status }) => (NAMES[network] ?? network) + (status ? `: ${STATUS[status]}` : ''));
+  const item = element('li', {},
+    element('strong', { textContent: showTime(post.when) + (post.draft ? ' (draft)' : '') }),
+    element('span', { className: 'hint', textContent: networks.join(', ') }),
+    element('p', { textContent: post.text || 'No caption' }));
+  for (const { network, status, note } of post.networks) {
+    if (note) item.append(element('p', { className: status === 'inbox' ? 'hint' : 'error', textContent: `${NAMES[network]}: ${note}` }));
+  }
+  if (post.canCancel) item.append(actionButton('Cancel this post', '/api/cancel', { id: post.id }, loadUpcoming));
+  return item;
+}
+
+async function loadUpcoming({ quiet = false } = {}) {
   const list = $('upcoming');
-  const note = (text) => {
-    const item = document.createElement('li');
-    item.textContent = text;
-    list.replaceChildren(item);
-  };
+  const note = (text) => list.replaceChildren(element('li', { textContent: text }));
   const brand = currentBrand().id;
-  note('Loading…');
+  if (!quiet) note('Loading…');
   try {
     const posts = await api(`/api/posts?brand=${encodeURIComponent(brand)}`);
     if (brand !== $('brand').value) return;
-    if (!posts.length) return note('Nothing scheduled in the next 60 days.');
-    list.replaceChildren(...posts.map((post) => {
-      const item = document.createElement('li');
-      const time = document.createElement('strong');
-      time.textContent = showTime(post.when) + (post.draft ? ' (draft)' : '');
-      const networks = document.createElement('span');
-      networks.className = 'hint';
-      networks.textContent = post.networks.map((n) => NAMES[n] ?? n).join(', ');
-      const text = document.createElement('p');
-      text.textContent = post.text || 'No caption';
-      item.append(time, networks, text);
-      return item;
-    }));
+    if (posts.length) list.replaceChildren(...posts.map(upcomingItem));
+    else note('Nothing scheduled.');
   } catch (error) {
     note(error.message);
+  }
+}
+
+function showServices(services) {
+  $('services').replaceChildren(...services.map(({ id, name, configured, connected }) => {
+    const item = element('li', {}, element('strong', { textContent: name }));
+    if (connected) {
+      item.append(element('span', { className: 'hint', textContent: 'Connected' }),
+        actionButton('Disconnect', '/api/disconnect', { service: id }, load));
+    } else if (configured) {
+      item.append(element('p', {}, element('a', { className: 'button', href: `/connect/${id}`, textContent: 'Connect' })));
+    } else {
+      item.append(element('span', { className: 'hint', textContent: 'Needs setup first. See “Post without Metricool” in the README.' }));
+    }
+    return item;
+  }));
+  $('connections').hidden = false;
+}
+
+async function load() {
+  try {
+    const state = await api('/api/state');
+    const selected = $('brand').value;
+    brands = state.brands;
+    showServices(state.services);
+    if (state.problem) problem(state.problem);
+    $('app').hidden = !brands.length;
+    if (brands.length) {
+      $('brand').replaceChildren(...brands.map((b) => new Option(b.name, b.id)));
+      if (brands.some((b) => b.id === selected)) $('brand').value = selected;
+      $('brand-row').hidden = brands.length === 1;
+      await showBrand();
+    }
+  } catch (error) {
+    problem(error.message);
+  } finally {
+    $('loading').hidden = true;
   }
 }
 
@@ -91,7 +147,7 @@ $('form').addEventListener('submit', async (event) => {
     $('text').value = $('media').value = '';
     $('ai').checked = false;
     $('count').textContent = '0';
-    message(`Scheduled for ${showTime(when.dateTime)}.`, 'success');
+    message(`Scheduled for ${showTime(when)}.`, 'success');
     await loadUpcoming();
   } catch (error) {
     message(error.message, 'error');
@@ -102,29 +158,15 @@ $('form').addEventListener('submit', async (event) => {
 
 $('text').addEventListener('input', () => { $('count').textContent = $('text').value.trim().length; });
 $('brand').addEventListener('change', showBrand);
-$('disconnect').addEventListener('click', async () => {
-  await api('/api/disconnect', {});
-  showConnect();
-});
 
-if (new URLSearchParams(location.search).get('signin') === 'failed') {
-  problem('Metricool was not connected. Try again.');
+// Direct posts change state while the page is open.
+setInterval(() => {
+  if (!document.hidden && currentBrand()?.direct) loadUpcoming({ quiet: true });
+}, REFRESH_MS);
+
+const signInProblem = new URLSearchParams(location.search).get('problem');
+if (signInProblem) {
+  problem(signInProblem);
   history.replaceState(null, '', '/');
 }
-
-try {
-  brands = await api('/api/brands');
-  if (brands.length) {
-    $('brand').replaceChildren(...brands.map((b) => new Option(b.name, b.id)));
-    $('brand-row').hidden = brands.length === 1;
-    $('app').hidden = $('disconnect').hidden = false;
-    showBrand();
-  } else {
-    problem('Your Metricool account has no brands yet. Add one in Metricool, then reload this page.');
-  }
-} catch (error) {
-  if (error.status === 401) showConnect();
-  else problem(error.message);
-} finally {
-  $('loading').hidden = true;
-}
+load();

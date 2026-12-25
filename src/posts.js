@@ -1,4 +1,6 @@
-// Turns what was typed in the form into the post that Metricool expects.
+// Checks what was typed in the form, and turns it into a post.
+
+import { ValidationError } from './errors.js';
 
 export const NETWORKS = ['instagram', 'facebook', 'tiktok'];
 export const FORMATS = ['post', 'reel', 'story'];
@@ -6,8 +8,6 @@ export const CAPTION_LIMITS = { instagram: 2200, tiktok: 2200, facebook: 63206 }
 
 const VIDEO = /\.(mp4|mov|m4v|webm)$/i;
 const IMAGE = /\.(jpe?g|png|webp|gif|heic)$/i;
-
-export class ValidationError extends Error {}
 
 /** 'video', 'image', or 'unknown' when the link has no file extension (Drive, Dropbox share links). */
 export function mediaKind(url) {
@@ -58,7 +58,7 @@ function parseMedia(media) {
   });
 }
 
-/** Returns { date, info } for Metricool's createScheduledPost, or throws a ValidationError to show the person. */
+/** Returns a checked post, or throws a ValidationError to show the person. */
 export function buildPost(input, { timezone, connected, now = Date.now() }) {
   const text = String(input.text ?? '').trim();
   const networks = NETWORKS.filter((n) => Array.isArray(input.networks) && input.networks.includes(n));
@@ -69,7 +69,7 @@ export function buildPost(input, { timezone, connected, now = Date.now() }) {
   if (!networks.length) throw new ValidationError('Choose at least one network.');
   if (!FORMATS.includes(format)) throw new ValidationError('Choose post, reel or story.');
   const missing = networks.filter((n) => !connected.includes(n));
-  if (missing.length) throw new ValidationError(`Not connected in Metricool: ${missing.join(', ')}.`);
+  if (missing.length) throw new ValidationError(`Not connected: ${missing.join(', ')}.`);
 
   if (format === 'story') {
     if (networks.includes('tiktok')) throw new ValidationError('TikTok stories are not supported. Untick TikTok, or choose post or reel.');
@@ -95,13 +95,21 @@ export function buildPost(input, { timezone, connected, now = Date.now() }) {
   const date = withOffset(input.when, timezone);
   if (Date.parse(date) <= now) throw new ValidationError('Pick a time in the future.');
 
+  return {
+    text, networks, format, media, date, timezone,
+    localTime: date.slice(0, 19),
+    madeWithAi: input.madeWithAi === true,
+  };
+}
+
+/** The arguments for Metricool's createScheduledPost. */
+export function toMetricool({ text, networks, format, media, date, timezone, localTime, madeWithAi }) {
   const type = format.toUpperCase();
-  const madeWithAi = input.madeWithAi === true;
   const info = {
     text,
     media,
     providers: networks.map((network) => ({ network })),
-    publicationDate: { dateTime: date.slice(0, 19), timezone },
+    publicationDate: { dateTime: localTime, timezone },
     autoPublish: true,
     draft: false,
   };
@@ -109,4 +117,21 @@ export function buildPost(input, { timezone, connected, now = Date.now() }) {
   if (networks.includes('facebook')) info.facebookData = { type };
   if (networks.includes('tiktok')) info.tiktokData = { privacyOption: 'PUBLIC_TO_EVERYONE', isAigc: madeWithAi };
   return { date, info };
+}
+
+/** Extra rules for posting without Metricool, which otherwise converts and hosts the files. */
+export function checkDirect({ networks, media }) {
+  const kinds = media.map(mediaKind);
+  if (kinds.includes('unknown')) {
+    throw new ValidationError('Direct posting needs links to the file itself, ending in something like .jpg or .mp4.');
+  }
+  if (networks.includes('instagram') && media.some((url, i) => kinds[i] === 'image' && !/\.jpe?g$/i.test(new URL(url).pathname))) {
+    throw new ValidationError('Instagram only accepts JPEG images. Use a .jpg link.');
+  }
+  if (networks.includes('facebook') && media.length > 1 && kinds.includes('video')) {
+    throw new ValidationError('A Facebook post can have several images or one video, not a mix.');
+  }
+  if (networks.includes('tiktok') && (media.length !== 1 || kinds[0] !== 'video')) {
+    throw new ValidationError('Direct posting to TikTok needs exactly one video.');
+  }
 }

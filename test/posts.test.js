@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildPost, withOffset } from '../src/posts.js';
+import { buildPost, toMetricool, withOffset } from '../src/posts.js';
 
 const context = {
   timezone: 'America/New_York',
@@ -16,7 +16,7 @@ const rejects = (changes, pattern, overrides) =>
   assert.throws(() => buildPost(input(changes), { ...context, ...overrides }), pattern);
 
 test('builds one post for all three networks', () => {
-  assert.deepEqual(buildPost(input(), context), {
+  assert.deepEqual(toMetricool(buildPost(input(), context)), {
     date: '2027-01-05T18:30:00-05:00',
     info: {
       text: 'Hello',
@@ -33,7 +33,7 @@ test('builds one post for all three networks', () => {
 });
 
 test('passes on the AI label', () => {
-  const { info } = buildPost(input({ madeWithAi: true }), context);
+  const { info } = toMetricool(buildPost(input({ madeWithAi: true }), context));
   assert.equal(info.instagramData.isAiGenerated, true);
   assert.equal(info.tiktokData.isAigc, true);
 });
@@ -56,7 +56,7 @@ test('enforces what each network needs', () => {
   rejects({ text: '' }, /caption/);
   rejects({ text: 'x'.repeat(2201) }, /2201 characters.*instagram is 2200/);
   rejects({ when: '2026-12-31T18:59' }, /future/);
-  rejects({}, /Not connected in Metricool: tiktok/, { connected: ['instagram', 'facebook'] });
+  rejects({}, /Not connected: tiktok/, { connected: ['instagram', 'facebook'] });
   assert.ok(buildPost(input({ networks: ['facebook'], media: [] }), context));
   assert.ok(buildPost(input({ networks: ['instagram'], text: '' }), context));
 });
@@ -64,10 +64,10 @@ test('enforces what each network needs', () => {
 test('reels need a video and stories have no caption', () => {
   rejects({ format: 'reel' }, /exactly one video/);
   rejects({ format: 'reel', media: [video, video] }, /exactly one video/);
-  assert.equal(buildPost(input({ format: 'reel', media: [video] }), context).info.instagramData.type, 'REEL');
+  assert.equal(toMetricool(buildPost(input({ format: 'reel', media: [video] }), context)).info.instagramData.type, 'REEL');
   // Share links carry no file extension, so Metricool checks those.
   assert.ok(buildPost(input({ format: 'reel', media: ['https://drive.google.com/file/d/abc/view'] }), context));
   rejects({ format: 'story' }, /TikTok stories/);
   rejects({ format: 'story', networks: ['instagram'] }, /no caption/);
-  assert.equal(buildPost(input({ format: 'story', networks: ['instagram'], text: '' }), context).info.instagramData.type, 'STORY');
+  assert.equal(toMetricool(buildPost(input({ format: 'story', networks: ['instagram'], text: '' }), context)).info.instagramData.type, 'STORY');
 });

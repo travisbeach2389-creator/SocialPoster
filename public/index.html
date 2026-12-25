@@ -10,22 +10,15 @@
 <body>
   <header>
     <h1>Socialposter</h1>
-    <button id="disconnect" class="quiet" hidden>Disconnect Metricool</button>
   </header>
 
   <p id="loading">Loading your accounts…</p>
   <p id="problem" class="error" role="alert" hidden></p>
 
-  <section id="connect" hidden>
-    <h2>Connect Metricool</h2>
-    <p>Metricool publishes your posts to Instagram, Facebook and TikTok. Sign in once and this app can schedule them for you.</p>
-    <a class="button" href="/connect">Connect Metricool</a>
-  </section>
-
   <main id="app" hidden>
     <form id="form" novalidate>
       <h2>New post</h2>
-      <label id="brand-row">Brand <select id="brand"></select></label>
+      <label id="brand-row">Post from <select id="brand"></select></label>
 
       <fieldset>
         <legend>Post to</legend>
@@ -47,13 +40,15 @@
 
       <label for="media">Image or video links</label>
       <textarea id="media" rows="3" placeholder="https://" aria-describedby="media-hint"></textarea>
-      <p id="media-hint" class="hint">One link per line. Each must open without signing in. Google Drive links work once Drive is linked in Metricool.</p>
+      <p id="media-hint" class="hint">One link per line. Each must open without signing in.</p>
 
       <label class="check"><input id="ai" type="checkbox"> Made with AI (adds the label on Instagram and TikTok videos)</label>
 
       <label for="when">Date and time</label>
       <input id="when" type="datetime-local" aria-describedby="zone">
       <p id="zone" class="hint"></p>
+
+      <p id="direct-note" class="hint" hidden>This app must be running at that time. TikTok videos go to your TikTok inbox, where you add the caption and post them.</p>
 
       <p id="message" role="status"></p>
       <button id="submit">Schedule post</button>
@@ -62,8 +57,13 @@
     <section>
       <h2>Coming up</h2>
       <ul id="upcoming"></ul>
-      <p class="hint">To edit or cancel a post, <a href="https://app.metricool.com" target="_blank" rel="noopener">open Metricool</a>.</p>
+      <p id="metricool-note" class="hint">To edit or cancel a post, <a href="https://app.metricool.com" target="_blank" rel="noopener">open Metricool</a>.</p>
     </section>
   </main>
+
+  <section id="connections" hidden>
+    <h2>Connections</h2>
+    <ul id="services"></ul>
+  </section>
 </body>
 </html>
